@@ -1,0 +1,25 @@
+diff --git a/lib/models/mixformer2_vit/mixformer2_vit_online.py b/lib/models/mixformer2_vit/mixformer2_vit_online.py
+index 7747e47..b0671f7 100644
+--- a/lib/models/mixformer2_vit/mixformer2_vit_online.py
++++ b/lib/models/mixformer2_vit/mixformer2_vit_online.py
+@@ -335,8 +335,18 @@ class MixFormer(nn.Module):
+         if search.dim() == 5:
+             search = search.squeeze(0)
+         template, search, reg_tokens = self.backbone.forward_test(search)
+-        # Forward the corner head and score head
+-        out, outputs_coord_new = self.forward_head(search, reg_tokens=reg_tokens, softmax=softmax)
++
++        # CST patch: official forward_head() requires run_score_head and
++        # returns a single dict, not a (dict, coords) tuple. The upstream
++        # forward_test() above omitted run_score_head and tried to unpack
++        # two return values from a function that only returns one.
++        out = self.forward_head(
++            search,
++            reg_tokens=reg_tokens,
++            run_score_head=run_score_head,
++            softmax=softmax
++        )
++        outputs_coord_new = out["pred_boxes"]
+ 
+         return out, outputs_coord_new
+ 

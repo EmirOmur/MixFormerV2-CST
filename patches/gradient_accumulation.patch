@@ -1,0 +1,46 @@
+diff --git a/lib/train/trainers/ltr_trainer.py b/lib/train/trainers/ltr_trainer.py
+index cb59ddb..fa353eb 100644
+--- a/lib/train/trainers/ltr_trainer.py
++++ b/lib/train/trainers/ltr_trainer.py
+@@ -70,6 +70,14 @@ class LTRTrainer(BaseTrainer):
+             remove_rate_cur_epoch = 1.0
+         print("Remove rate: ", remove_rate_cur_epoch)
+ 
++        # CST patch: optional gradient accumulation, off by default
++        # (accum_steps=1 reproduces upstream's step-every-iteration
++        # behavior exactly). Only applied on the non-AMP path since AMP
++        # is disabled by default for this pipeline.
++        accum_steps = max(1, int(os.environ.get("CST_GRAD_ACCUM_STEPS", "1")))
++        if loader.training:
++            self.optimizer.zero_grad()
++
+         for i, data in enumerate(loader, 1):
+             # get inputs
+             if self.move_data_to_gpu:
+@@ -86,19 +94,18 @@ class LTRTrainer(BaseTrainer):
+ 
+             # backward pass and update weights
+             if loader.training:
+-                self.optimizer.zero_grad()
+                 if not self.use_amp:
+-                    loss.backward()
+-                    if self.settings.grad_clip_norm > 0:
+-                        torch.nn.utils.clip_grad_norm_(self.actor.net.parameters(), self.settings.grad_clip_norm)
+-                    # for n, p in self.actor.net.named_parameters():
+-                    #     if p.grad is None:
+-                    #         print(n)
+-                    self.optimizer.step()
++                    (loss / accum_steps).backward()
++                    if i % accum_steps == 0 or i == len(loader):
++                        if self.settings.grad_clip_norm > 0:
++                            torch.nn.utils.clip_grad_norm_(self.actor.net.parameters(), self.settings.grad_clip_norm)
++                        self.optimizer.step()
++                        self.optimizer.zero_grad()
+                 else:
+                     self.scaler.scale(loss).backward()
+                     self.scaler.step(self.optimizer)
+                     self.scaler.update()
++                    self.optimizer.zero_grad()
+ 
+             # update statistics
+             batch_size = data['template_images'].shape[loader.stack_dim]

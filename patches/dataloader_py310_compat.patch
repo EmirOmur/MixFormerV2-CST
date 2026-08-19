@@ -1,0 +1,70 @@
+diff --git a/lib/train/data/loader.py b/lib/train/data/loader.py
+index 140189e..a6bef36 100644
+--- a/lib/train/data/loader.py
++++ b/lib/train/data/loader.py
+@@ -2,6 +2,7 @@ import torch
+ import torch.utils.data.dataloader
+ import importlib
+ import collections
++import collections.abc  # CST patch: Mapping/Sequence moved here in Python 3.10+
+ try:
+     from torch._six import string_classes, int_classes
+ except:
+@@ -56,12 +57,12 @@ def ltr_collate(batch):
+         return batch
+     elif isinstance(batch[0], TensorDict):
+         return TensorDict({key: ltr_collate([d[key] for d in batch]) for key in batch[0]})
+-    elif isinstance(batch[0], collections.Mapping):
++    elif isinstance(batch[0], collections.abc.Mapping):
+         return {key: ltr_collate([d[key] for d in batch]) for key in batch[0]}
+     elif isinstance(batch[0], TensorList):
+         transposed = zip(*batch)
+         return TensorList([ltr_collate(samples) for samples in transposed])
+-    elif isinstance(batch[0], collections.Sequence):
++    elif isinstance(batch[0], collections.abc.Sequence):
+         transposed = zip(*batch)
+         return [ltr_collate(samples) for samples in transposed]
+     elif batch[0] is None:
+@@ -107,12 +108,12 @@ def ltr_collate_stack1(batch):
+         return batch
+     elif isinstance(batch[0], TensorDict):
+         return TensorDict({key: ltr_collate_stack1([d[key] for d in batch]) for key in batch[0]})
+-    elif isinstance(batch[0], collections.Mapping):
++    elif isinstance(batch[0], collections.abc.Mapping):
+         return {key: ltr_collate_stack1([d[key] for d in batch]) for key in batch[0]}
+     elif isinstance(batch[0], TensorList):
+         transposed = zip(*batch)
+         return TensorList([ltr_collate_stack1(samples) for samples in transposed])
+-    elif isinstance(batch[0], collections.Sequence):
++    elif isinstance(batch[0], collections.abc.Sequence):
+         transposed = zip(*batch)
+         return [ltr_collate_stack1(samples) for samples in transposed]
+     elif batch[0] is None:
+@@ -175,7 +176,7 @@ class LTRLoader(torch.utils.data.dataloader.DataLoader):
+ 
+     def __init__(self, name, dataset, training=True, batch_size=1, shuffle=False, sampler=None, batch_sampler=None,
+                  num_workers=0, epoch_interval=1, collate_fn=None, stack_dim=0, pin_memory=False, drop_last=False,
+-                 timeout=0, worker_init_fn=None):
++                 timeout=0, worker_init_fn=None, persistent_workers=False, prefetch_factor=None):
+         if collate_fn is None:
+             if stack_dim == 0:
+                 collate_fn = ltr_collate
+@@ -184,9 +185,17 @@ class LTRLoader(torch.utils.data.dataloader.DataLoader):
+             else:
+                 raise ValueError('Stack dim no supported. Must be 0 or 1.')
+ 
++        # CST patch: expose persistent_workers/prefetch_factor (only valid
++        # when num_workers > 0 — torch raises if passed with num_workers=0).
++        extra_kwargs = {}
++        if num_workers > 0:
++            extra_kwargs['persistent_workers'] = persistent_workers
++            if prefetch_factor is not None:
++                extra_kwargs['prefetch_factor'] = prefetch_factor
++
+         super(LTRLoader, self).__init__(dataset, batch_size, shuffle, sampler, batch_sampler,
+                  num_workers, collate_fn, pin_memory, drop_last,
+-                 timeout, worker_init_fn)
++                 timeout, worker_init_fn, **extra_kwargs)
+ 
+         self.name = name
+         self.training = training

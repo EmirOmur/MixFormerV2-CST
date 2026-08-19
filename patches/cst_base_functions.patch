@@ -1,0 +1,121 @@
+diff --git a/lib/train/base_functions.py b/lib/train/base_functions.py
+index dee3f69..6685f46 100644
+--- a/lib/train/base_functions.py
++++ b/lib/train/base_functions.py
+@@ -1,7 +1,9 @@
++import os
+ import torch
+ from torch.utils.data.distributed import DistributedSampler
+ # datasets related
+ from lib.train.dataset import Lasot, Got10k, MSCOCOSeq, ImagenetVID, TrackingNet
++from lib.train.dataset import CSTAntiUAV
+ from lib.train.dataset import Lasot_lmdb, Got10k_lmdb, MSCOCOSeq_lmdb, ImagenetVID_lmdb, TrackingNet_lmdb
+ from lib.train.data import sampler, opencv_loader, processing, LTRLoader
+ import lib.train.data.transforms as tfm
+@@ -28,7 +30,8 @@ def names2datasets(name_list: list, settings, image_loader):
+     assert isinstance(name_list, list)
+     datasets = []
+     for name in name_list:
+-        assert name in ["LASOT", "GOT10K_vottrain", "GOT10K_votval", "GOT10K_train_full", "COCO17", "VID", "TRACKINGNET"]
++        assert name in ["LASOT", "GOT10K_vottrain", "GOT10K_votval", "GOT10K_train_full", "COCO17", "VID", "TRACKINGNET",
++                         "CST_TRAIN", "CST_VAL"]
+         if name == "LASOT":
+             if settings.use_lmdb:
+                 print("Building lasot dataset from lmdb")
+@@ -72,6 +75,20 @@ def names2datasets(name_list: list, settings, image_loader):
+             else:
+                 # raise ValueError("NOW WE CAN ONLY USE TRACKINGNET FROM LMDB")
+                 datasets.append(TrackingNet(settings.env.trackingnet_dir, image_loader=image_loader))
++        if name == "CST_TRAIN":
++            print("Building CST Anti-UAV train dataset")
++            datasets.append(CSTAntiUAV(
++                root=os.environ["CST_DATASET_ROOT"],
++                split="train",
++                image_loader=image_loader
++            ))
++        if name == "CST_VAL":
++            print("Building CST Anti-UAV val dataset")
++            datasets.append(CSTAntiUAV(
++                root=os.environ["CST_DATASET_ROOT"],
++                split="val",
++                image_loader=image_loader
++            ))
+     return datasets
+ 
+ 
+@@ -96,7 +113,24 @@ def build_dataloaders(cfg, settings):
+     settings.num_search = getattr(cfg.DATA.SEARCH, "NUMBER", 1)
+     sampler_mode = getattr(cfg.DATA, "SAMPLER_MODE", "causal")
+     train_score = getattr(cfg.TRAIN, "TRAIN_SCORE", False)
++
++    # ------------------------------------------------------------
++    # CST patch: decouple the OPTIMIZER mode from the SAMPLER mode.
++    #
++    # train_score (cfg.TRAIN.TRAIN_SCORE):
++    #     upstream meaning -> "only optimize the score branch".
++    #     We keep this False so the optimizer trains the whole
++    #     unfrozen graph (box_head + score_head).
++    #
++    # generate_score_labels (env CST_GENERATE_SCORE_LABELS):
++    #     controls whether TrackingSampler generates classification
++    #     labels (positive/negative pairs) at all. Independent of the
++    #     optimizer mode above.
++    # ------------------------------------------------------------
++    generate_score_labels = os.environ.get("CST_GENERATE_SCORE_LABELS", "0") == "1"
+     print("sampler_mode", sampler_mode)
++    print("TRAIN_SCORE optimizer mode:", train_score)
++    print("Generate score labels:", generate_score_labels)
+ 
+     data_processing_train = processing.MixformerProcessing(search_area_factor=search_area_factor,
+                                                            output_sz=output_sz,
+@@ -106,7 +140,7 @@ def build_dataloaders(cfg, settings):
+                                                            transform=transform_train,
+                                                            joint_transform=transform_joint,
+                                                            settings=settings,
+-                                                           train_score=train_score)
++                                                           train_score=generate_score_labels)
+ 
+     data_processing_val = processing.MixformerProcessing(search_area_factor=search_area_factor,
+                                                          output_sz=output_sz,
+@@ -116,7 +150,7 @@ def build_dataloaders(cfg, settings):
+                                                          transform=transform_val,
+                                                          joint_transform=transform_joint,
+                                                          settings=settings,
+-                                                         train_score=train_score)
++                                                         train_score=generate_score_labels)
+ 
+ 
+     dataset_train = sampler.TrackingSampler(datasets=names2datasets(cfg.DATA.TRAIN.DATASETS_NAME, settings, opencv_loader),
+@@ -124,7 +158,7 @@ def build_dataloaders(cfg, settings):
+                                             samples_per_epoch=cfg.DATA.TRAIN.SAMPLE_PER_EPOCH,
+                                             max_gap=cfg.DATA.MAX_SAMPLE_INTERVAL, num_search_frames=settings.num_search,
+                                             num_template_frames=settings.num_template, processing=data_processing_train,
+-                                            frame_sample_mode=sampler_mode, train_cls=train_score, pos_prob=0.5)
++                                            frame_sample_mode=sampler_mode, train_cls=generate_score_labels, pos_prob=0.5)
+ 
+     train_sampler = DistributedSampler(dataset_train) if settings.local_rank != -1 else None
+     shuffle = False if settings.local_rank != -1 else True
+@@ -138,7 +172,7 @@ def build_dataloaders(cfg, settings):
+                                           samples_per_epoch=cfg.DATA.VAL.SAMPLE_PER_EPOCH,
+                                           max_gap=cfg.DATA.MAX_SAMPLE_INTERVAL, num_search_frames=settings.num_search,
+                                           num_template_frames=settings.num_template, processing=data_processing_val,
+-                                          frame_sample_mode=sampler_mode, train_cls=train_score, pos_prob=0.5)
++                                          frame_sample_mode=sampler_mode, train_cls=generate_score_labels, pos_prob=0.5)
+     val_sampler = DistributedSampler(dataset_val) if settings.local_rank != -1 else None
+     loader_val = LTRLoader('val', dataset_val, training=False, batch_size=cfg.TRAIN.BATCH_SIZE,
+                            num_workers=cfg.TRAIN.NUM_WORKER, drop_last=True, stack_dim=1, sampler=val_sampler,
+@@ -180,7 +214,13 @@ def get_optimizer_scheduler(net, cfg):
+                     print(n)
+     else:
+         # set remove layers no grad
+-        remove_params = [f"blocks.{idx}." for idx in cfg.TRAIN.REMOVE_LAYERS]
++        # CST patch: REMOVE_LAYERS is not a key any upstream config
++        # schema defines (lib/config/.../config.py has no such default,
++        # and _update_config() forbids introducing new keys via YAML), so
++        # accessing it directly raises AttributeError whenever this branch
++        # is reached (train_score=False, freeze_stage0=False) — exactly
++        # our fine-tuning setup. Default to "no layers removed".
++        remove_params = [f"blocks.{idx}." for idx in getattr(cfg.TRAIN, "REMOVE_LAYERS", [])]
+         for n, p in net.named_parameters():
+             if any(
+                 (s in n) for s in remove_params

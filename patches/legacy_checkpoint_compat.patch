@@ -1,0 +1,36 @@
+diff --git a/lib/train/trainers/base_trainer.py b/lib/train/trainers/base_trainer.py
+index 8808ab2..c602f50 100644
+--- a/lib/train/trainers/base_trainer.py
++++ b/lib/train/trainers/base_trainer.py
+@@ -194,7 +194,7 @@ class BaseTrainer:
+             raise TypeError
+ 
+         # Load network
+-        checkpoint_dict = torch.load(checkpoint_path, map_location='cpu')
++        checkpoint_dict = torch.load(checkpoint_path, map_location='cpu', weights_only=False)  # CST patch: legacy checkpoint compat (PyTorch>=2.6 default flip, see README security note)
+         print("Loading checkpoint from ", checkpoint_path)
+ 
+         assert net_type == checkpoint_dict['net_type'], 'Network is not of correct type.'
+@@ -266,7 +266,7 @@ class BaseTrainer:
+ 
+         # Load network
+         print("Loading state dict of pretrained model from ", checkpoint_path)
+-        checkpoint_dict = torch.load(checkpoint_path, map_location='cpu')
++        checkpoint_dict = torch.load(checkpoint_path, map_location='cpu', weights_only=False)  # CST patch: legacy checkpoint compat (PyTorch>=2.6 default flip, see README security note)
+ 
+         if not distill:
+             assert net_type == checkpoint_dict['net_type'], 'Network is not of correct type.'
+diff --git a/lib/test/tracker/mixformer2_vit_online.py b/lib/test/tracker/mixformer2_vit_online.py
+index f573ac2..aab6e3f 100644
+--- a/lib/test/tracker/mixformer2_vit_online.py
++++ b/lib/test/tracker/mixformer2_vit_online.py
+@@ -14,7 +14,8 @@ class MixFormerOnline(BaseTracker):
+     def __init__(self, params, dataset_name):
+         super(MixFormerOnline, self).__init__(params)
+         network = build_mixformer2_vit_online(params.cfg,  train=False)
+-        network.load_state_dict(torch.load(self.params.checkpoint, map_location='cpu')['net'], strict=True)
++        # CST patch: legacy checkpoint compat (PyTorch>=2.6 default flip, see README security note)
++        network.load_state_dict(torch.load(self.params.checkpoint, map_location='cpu', weights_only=False)['net'], strict=True)
+         print(f"Load checkpoint {self.params.checkpoint} successfully!")
+         self.cfg = params.cfg
+         self.network = network.cuda()

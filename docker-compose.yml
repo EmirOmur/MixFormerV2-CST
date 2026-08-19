@@ -1,0 +1,71 @@
+services:
+  mixformerv2-cst:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: mixformerv2-cst:latest
+    container_name: mixformerv2-cst
+    working_dir: /workspace
+
+    # ------------------------------------------------------------
+    # GPU access (NVIDIA Container Toolkit required on host)
+    # ------------------------------------------------------------
+    gpus: all
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+    # DataLoader workers with pin_memory/persistent_workers need
+    # real shared memory, not the 64MB docker default.
+    shm_size: "16gb"
+
+    ipc: host
+
+    volumes:
+      # Dataset (read-only — the pipeline never writes into it)
+      - type: bind
+        source: ${HOST_CST_DATA_ROOT}
+        target: ${CST_DATA_ROOT:-/data/CST_AntiUAV}
+        read_only: true
+
+      # Pretrained checkpoints (read-only)
+      - type: bind
+        source: ${HOST_PRETRAINED_ROOT}
+        target: ${PRETRAINED_ROOT:-/models}
+        read_only: true
+
+      # All pipeline outputs: checkpoints, logs, csv, plots, videos, state
+      - type: bind
+        source: ${HOST_OUTPUT_ROOT}
+        target: ${OUTPUT_ROOT:-/outputs}
+
+    environment:
+      - CST_DATA_ROOT=${CST_DATA_ROOT:-/data/CST_AntiUAV}
+      - PRETRAINED_ROOT=${PRETRAINED_ROOT:-/models}
+      - OUTPUT_ROOT=${OUTPUT_ROOT:-/outputs}
+      - NVIDIA_VISIBLE_DEVICES=${NVIDIA_VISIBLE_DEVICES:-all}
+      - CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-0}
+      - BATCH_SIZE=${BATCH_SIZE:-}
+      - GRADIENT_ACCUMULATION_STEPS=${GRADIENT_ACCUMULATION_STEPS:-}
+      - NUM_WORKERS=${NUM_WORKERS:-}
+      - TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=${TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD:-0}
+      - DAGSHUB_USERNAME=${DAGSHUB_USERNAME:-}
+      - DAGSHUB_REPO=${DAGSHUB_REPO:-}
+      - DAGSHUB_TOKEN=${DAGSHUB_TOKEN:-}
+      - MLFLOW_TRACKING_URI=${MLFLOW_TRACKING_URI:-}
+      - MLFLOW_EXPERIMENT=${MLFLOW_EXPERIMENT:-MixFormerV2_CST_Finetuning}
+      - RANDOM_SEED=${RANDOM_SEED:-42}
+      - PYTHONUNBUFFERED=1
+
+    restart: "no"
+
+    # Keeps the container alive for `docker compose exec` / `make shell`
+    # without running the training entrypoint automatically — every
+    # pipeline stage is invoked explicitly via `make <target>`.
+    tty: true
+    stdin_open: true
+    command: ["-c", "sleep infinity"]

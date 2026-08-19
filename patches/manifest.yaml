@@ -1,0 +1,108 @@
+# ==============================================================
+# patches/manifest.yaml
+#
+# Deterministic, versioned, idempotent source patches applied to the
+# vendored upstream MixFormerV2 tree (third_party/MixFormerV2) at
+# Docker build time by scripts/apply_patches.py. Applied in the exact
+# order listed here — order matters only in that two patches touch
+# the same file (tracker_forward_test.patch and
+# legacy_checkpoint_compat.patch both touch
+# lib/test/tracker/mixformer2_vit_online.py, at disjoint line ranges)
+# and must both apply; every other patch touches an independent file.
+#
+# Pinned upstream commit these patches were generated against:
+#   https://github.com/MCG-NJU/MixFormerV2
+#   10414383d20de5587b74ffcc07f4b5cc2bec2449
+# (see Dockerfile ARG MIXFORMERV2_COMMIT)
+# ==============================================================
+
+upstream_commit: "10414383d20de5587b74ffcc07f4b5cc2bec2449"
+
+patches:
+  - file: cst_dataset_adapter.patch
+    targets: [lib/train/dataset/cst_anti_uav.py, lib/train/dataset/__init__.py]
+    description: >
+      Adds the CSTAntiUAV BaseVideoDataset adapter (IR_label.json
+      gt/exist parsing, split resolution) and registers it in the
+      dataset package __init__.
+
+  - file: cst_base_functions.patch
+    targets: [lib/train/base_functions.py]
+    description: >
+      (1) Registers CST_TRAIN/CST_VAL in names2datasets(). (2) Fixes
+      REMOVE_LAYERS: upstream config schema never defines this key, so
+      get_optimizer_scheduler() raises AttributeError in our exact
+      finetune branch (train_score=False, freeze_stage0=False) without
+      this default. (3) Splits the optimizer's TRAIN_SCORE flag from a
+      new CST_GENERATE_SCORE_LABELS env flag so the optimizer can train
+      the whole model while the sampler still generates classification
+      labels for the score head.
+
+  - file: cst_actor_loss.patch
+    targets: [lib/train/actors/mixformer.py]
+    description: >
+      Rewrites MixFormerActor: accepts LTRTrainer's remove_rate
+      positional arg (upstream signature crashes without it), and
+      combines box regression (positive samples only) with score BCE
+      (all samples) instead of upstream's behavior of discarding box
+      loss entirely whenever the score head is active.
+
+  - file: mixformer_forward_test.patch
+    targets: [lib/models/mixformer2_vit/mixformer2_vit_online.py]
+    description: >
+      Fixes MixFormer.forward_test(): upstream never passes
+      run_score_head into forward_head() (always defaults) and tries
+      to unpack forward_head()'s single dict return as a 2-tuple.
+
+  - file: tracker_forward_test.patch
+    targets: [lib/test/tracker/mixformer2_vit_online.py]
+    description: >
+      Tracker.track() now calls network.forward_test(search, ...)
+      (the online-attention fast path, using cached template state
+      from set_online()) instead of calling the model's full forward()
+      with explicit template/online_template on every frame.
+
+  - file: legacy_checkpoint_compat.patch
+    targets: [lib/train/trainers/base_trainer.py, lib/test/tracker/mixformer2_vit_online.py]
+    description: >
+      Explicit weights_only=False on every torch.load() call site that
+      loads a full training checkpoint (which embeds a pickled Python
+      settings object, not just tensors) — required since PyTorch 2.6
+      flipped torch.load's weights_only default to True. See README
+      security note: only ever used on checkpoints this pipeline
+      produced itself, or the official upstream release.
+
+  - file: cst_train_script_warmstart_freeze.patch
+    targets: [lib/train/train_script_mixformer.py]
+    description: >
+      Warm-starts from CST_WARMSTART_CHECKPOINT (strict architecture
+      match required), applies the backbone-frozen / heads-trainable
+      policy, asserts optimizer parameter-group coverage matches
+      exactly, enables every-epoch checkpointing
+      (CST_SAVE_EVERY_EPOCH), and reads AMP from CST_AMP_ENABLED
+      instead of the nonexistent cfg.TRAIN.AMP config key.
+
+  - file: gradient_accumulation.patch
+    targets: [lib/train/trainers/ltr_trainer.py]
+    description: >
+      Optional gradient accumulation (CST_GRAD_ACCUM_STEPS, default 1
+      = exact upstream behavior, no-op).
+
+  - file: dataloader_py310_compat.patch
+    targets: [lib/train/data/loader.py]
+    description: >
+      (1) collections.Mapping/Sequence were removed in Python 3.10+
+      (moved to collections.abc) — upstream's ltr_collate crashes on
+      any dict/list batch field under our Python 3.10 image without
+      this fix. (2) Exposes persistent_workers/prefetch_factor on
+      LTRLoader (upstream never forwards them to the underlying
+      torch DataLoader).
+
+  - file: jpeg4py_fallback.patch
+    targets: [lib/train/data/image_loader.py]
+    description: >
+      Defensive: falls back to the opencv image-loader path if the
+      jpeg4py/libturbojpeg bindings fail to import at runtime, instead
+      of a hard ImportError at module load. Our dataset adapter uses
+      opencv_loader directly and does not depend on this, but other
+      upstream code paths reference the module-level default loader.

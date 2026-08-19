@@ -1,0 +1,118 @@
+diff --git a/lib/train/train_script_mixformer.py b/lib/train/train_script_mixformer.py
+index e84a268..a747f61 100644
+--- a/lib/train/train_script_mixformer.py
++++ b/lib/train/train_script_mixformer.py
+@@ -53,6 +53,71 @@ def run(settings):
+     else:
+         raise ValueError("illegal script name")
+ 
++    # ========================================================
++    # CST WARM START + BACKBONE FREEZE PATCH
++    # ========================================================
++    cst_warmstart = os.environ.get("CST_WARMSTART_CHECKPOINT", "")
++    freeze_backbone = os.environ.get("CST_FREEZE_BACKBONE", "0") == "1"
++
++    if cst_warmstart and os.path.isfile(cst_warmstart):
++        print("CST warm-start checkpoint:", cst_warmstart)
++        checkpoint = torch.load(cst_warmstart, map_location="cpu", weights_only=False)
++        state_dict = checkpoint["net"] if (isinstance(checkpoint, dict) and "net" in checkpoint) else checkpoint
++        missing, unexpected = net.load_state_dict(state_dict, strict=False)
++        print("CST warm-start loaded. Missing keys:", len(missing), "Unexpected keys:", len(unexpected))
++        if len(missing) != 0 or len(unexpected) != 0:
++            raise RuntimeError("Warm-start checkpoint is not a clean architecture match.")
++    else:
++        raise FileNotFoundError("CST warm-start checkpoint missing: " + str(cst_warmstart))
++
++    # Trainability policy: backbone.* frozen (if freeze_backbone), everything else trainable.
++    for name, param in net.named_parameters():
++        if freeze_backbone and name.startswith("backbone."):
++            param.requires_grad_(False)
++        else:
++            param.requires_grad_(True)
++
++    total_tensors = sum(1 for _ in net.parameters())
++    trainable_tensors = sum(1 for p in net.parameters() if p.requires_grad)
++    frozen_tensors = total_tensors - trainable_tensors
++    total_numel = sum(p.numel() for p in net.parameters())
++    trainable_numel = sum(p.numel() for p in net.parameters() if p.requires_grad)
++    frozen_numel = total_numel - trainable_numel
++
++    print("=" * 80)
++    print("BACKBONE-FROZEN TRAINABILITY CHECK")
++    print("Freeze backbone           :", freeze_backbone)
++    print("Parameter tensors total    :", total_tensors)
++    print("Parameter tensors trainable:", trainable_tensors)
++    print("Parameter tensors frozen   :", frozen_tensors)
++    print("Total parameters           :", total_numel)
++    print("Trainable parameters       :", trainable_numel)
++    print("Frozen parameters          :", frozen_numel)
++    print("=" * 80)
++    for n, p in net.named_parameters():
++        print(("TRAINABLE:" if p.requires_grad else "FROZEN:"), n)
++    print("=" * 80)
++
++    if freeze_backbone:
++        backbone_params = [p for n, p in net.named_parameters() if n.startswith("backbone.")]
++        box_head_params = [p for n, p in net.named_parameters() if n.startswith("box_head.")]
++        score_head_params = [p for n, p in net.named_parameters() if n.startswith("score_head.")]
++        assert len(backbone_params) > 0
++        assert all(not p.requires_grad for p in backbone_params), "Some backbone parameters are trainable."
++        assert len(box_head_params) > 0
++        assert all(p.requires_grad for p in box_head_params), "Some box_head parameters are frozen."
++        assert len(score_head_params) > 0
++        assert all(p.requires_grad for p in score_head_params), "Some score_head parameters are frozen."
++
++    print("Backbone freeze policy verified.")
++
++    # CST patch: checkpoint every epoch by default for crash safety on
++    # long runs (upstream default only saves every 5 epochs, plus the
++    # final 10 — see lib/train/trainers/base_trainer.py). Retention
++    # (keep_last/keep_best pruning) is handled outside this subprocess
++    # by src/training/checkpoint_manager.py.
++    settings.save_every_epoch = os.environ.get("CST_SAVE_EVERY_EPOCH", "1") == "1"
++
+     # wrap networks to distributed one
+     net.cuda()
+     if settings.local_rank != -1:
+@@ -63,7 +128,6 @@ def run(settings):
+     settings.deep_sup = getattr(cfg.TRAIN, "DEEP_SUPERVISION", False)
+     settings.distill = getattr(cfg.TRAIN, "DISTILL", False)
+     settings.distill_loss_type = getattr(cfg.TRAIN, "DISTILL_LOSS_TYPE", "KL")
+-    # settings.save_every_epoch = True
+     # Loss functions and Actors
+     if settings.script_name == 'mixformer':
+         objective = {'ciou': ciou_loss, 'l1': l1_loss}
+@@ -86,7 +150,32 @@ def run(settings):
+ 
+     # Optimizer, parameters, and learning rates
+     optimizer, lr_scheduler = get_optimizer_scheduler(net, cfg)
+-    use_amp = getattr(cfg.TRAIN, "AMP", False)
++
++    # ========================================================
++    # CST OPTIMIZER COVERAGE CHECK
++    # ========================================================
++    all_trainable_ids = {id(p) for p in net.parameters() if p.requires_grad}
++    optimizer_ids = {id(p) for group in optimizer.param_groups for p in group["params"]}
++    missing_from_optimizer = all_trainable_ids - optimizer_ids
++    extra_in_optimizer = optimizer_ids - all_trainable_ids
++    print("=" * 80)
++    print("OPTIMIZER COVERAGE CHECK")
++    print("Trainable tensors          :", len(all_trainable_ids))
++    print("Optimizer tensors          :", len(optimizer_ids))
++    print("Missing from optimizer     :", len(missing_from_optimizer))
++    print("Extra/non-trainable params :", len(extra_in_optimizer))
++    print("Optimizer param groups     :", len(optimizer.param_groups))
++    for gi, group in enumerate(optimizer.param_groups):
++        group_numel = sum(p.numel() for p in group["params"])
++        print(f"GROUP {gi}: lr={group.get('lr')} tensors={len(group['params'])} numel={group_numel}")
++    print("=" * 80)
++    assert len(missing_from_optimizer) == 0, "Some trainable parameters are missing from optimizer."
++    assert len(extra_in_optimizer) == 0, "Optimizer contains non-trainable parameters."
++
++    # CST patch: AMP is controlled by our own env var, not cfg.TRAIN.AMP
++    # (AMP is not a key any upstream config schema defines, so writing
++    # it into the generated YAML would be rejected by _update_config()).
++    use_amp = os.environ.get("CST_AMP_ENABLED", "0") == "1"
+     trainer = LTRTrainer(actor, [loader_train, loader_val], optimizer, settings, lr_scheduler, use_amp=use_amp)
+ 
+     # train process

@@ -1,0 +1,16 @@
+diff --git a/lib/train/data/image_loader.py b/lib/train/data/image_loader.py
+index 636ec0a..46434f0 100644
+--- a/lib/train/data/image_loader.py
++++ b/lib/train/data/image_loader.py
+@@ -1,4 +1,10 @@
+-import jpeg4py
++try:
++    import jpeg4py
++except Exception:
++    # CST patch: fall back to the opencv loader path (default_image_loader
++    # already handles jpeg4py.use_jpeg4py is False/None) if libturbojpeg
++    # bindings are unavailable at runtime, instead of a hard ImportError.
++    jpeg4py = None
+ import cv2 as cv
+ from PIL import Image
+ import numpy as np

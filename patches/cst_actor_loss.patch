@@ -1,0 +1,195 @@
+diff --git a/lib/train/actors/mixformer.py b/lib/train/actors/mixformer.py
+index c5af12e..ecffc83 100644
+--- a/lib/train/actors/mixformer.py
++++ b/lib/train/actors/mixformer.py
+@@ -4,7 +4,23 @@ import torch
+ 
+ 
+ class MixFormerActor(BaseActor):
+-    """ Actor for training the TSP_online and TSP_cls_online"""
++    """
++    MixFormer actor patched for CST long full-model fine-tuning.
++
++    Changes vs upstream:
++      - accepts remove_rate for LTRTrainer.cycle_dataset() compatibility
++        (upstream __call__(self, data) does not accept the second
++        positional argument the trainer always passes)
++      - supports score labels (CST_GENERATE_SCORE_LABELS sampler patch)
++      - keeps bbox regression loss active even when the score head is
++        enabled: upstream compute_losses() OVERWRITES loss with only
++        the score loss whenever pred_scores is present, discarding box
++        regression entirely. We need both losses combined, since this
++        run trains box_head and score_head together (not score-only).
++      - bbox regression is applied only to positive-labeled samples;
++        score BCE is applied to all samples.
++    """
++
+     def __init__(self, net, objective, loss_weight, settings, run_score_head=False):
+         super().__init__(net, objective)
+         self.loss_weight = loss_weight
+@@ -12,78 +28,120 @@ class MixFormerActor(BaseActor):
+         self.bs = self.settings.batchsize  # batch size
+         self.run_score_head = run_score_head
+ 
+-    def __call__(self, data):
++    def __call__(self, data, remove_rate=None):
+         """
+         args:
+             data - The input data, should contain the fields 'template', 'search', 'gt_bbox'.
+             template_images: (N_t, batch, 3, H, W)
+             search_images: (N_s, batch, 3, H, W)
++            remove_rate - accepted for LTRTrainer positional-call compatibility, unused.
+         returns:
+             loss    - the training loss
+             status  -  dict containing detailed losses
+         """
+-        # forward pass
+         out_dict = self.forward_pass(data, run_score_head=self.run_score_head)
+ 
+-        # process the groundtruth
+         gt_bboxes = data['search_anno']  # (Ns, batch, 4) (x1,y1,w,h)
+ 
+         labels = None
+         if 'pred_scores' in out_dict:
+-            try:
+-                labels = data['label'].view(-1)  # (batch, ) 0 or 1
+-            except:
+-                raise Exception("Please setting proper labels for score branch.")
++            if 'label' not in data:
++                raise KeyError(
++                    "Score head is enabled but data['label'] is missing. "
++                    "Check the CST score-label sampler patch "
++                    "(CST_GENERATE_SCORE_LABELS)."
++                )
++            labels = data['label'].view(-1).float()
+ 
+-        # compute losses
+         loss, status = self.compute_losses(out_dict, gt_bboxes[0], labels=labels)
+ 
+         return loss, status
+ 
+     def forward_pass(self, data, run_score_head):
+         search_bboxes = box_xywh_to_xyxy(data['search_anno'][0].clone())
+-        out_dict = self.net(data['template_images'][0], data['template_images'][1], data['search_images'],
+-                               softmax=True,
+-                               run_score_head=run_score_head, gt_bboxes=search_bboxes)
+-        # out_dict: (B, N, C), outputs_coord: (1, B, N, C), target_query: (1, B, N, C)
++        out_dict = self.net(
++            data['template_images'][0],
++            data['template_images'][1],
++            data['search_images'],
++            softmax=True,
++            run_score_head=run_score_head,
++            gt_bboxes=search_bboxes,
++        )
+         return out_dict
+ 
+     def compute_losses(self, pred_dict, gt_bbox, return_status=True, labels=None):
+-        # Get boxes
+         pred_boxes = pred_dict['pred_boxes']
+         if torch.isnan(pred_boxes).any():
+-            raise ValueError("Network outputs is NAN! Stop Training")
+-        num_queries = pred_boxes.size(1)
+-        pred_boxes_vec = box_cxcywh_to_xyxy(pred_boxes).view(-1, 4)  # (B,N,4) --> (BN,4) (x1,y1,x2,y2)
+-        gt_boxes_vec = box_xywh_to_xyxy(gt_bbox)[:, None, :].repeat((1, num_queries, 1)).view(-1, 4).clamp(min=0.0, max=1.0)  # (B,4) --> (B,1,4) --> (B,N,4)
+-        # compute ciou and iou
+-        try:
+-            ciou_loss, iou = self.objective['ciou'](pred_boxes_vec, gt_boxes_vec)  # (BN,4) (BN,4)
+-        except:
+-            ciou_loss, iou = torch.tensor(0.0).cuda(), torch.tensor(0.0).cuda()
+-        # compute l1 loss
+-        l1_loss = self.objective['l1'](pred_boxes_vec, gt_boxes_vec)  # (BN,4) (BN,4)
+-
+-        # weighted sum
+-        loss = self.loss_weight['ciou'] * ciou_loss + self.loss_weight['l1'] * l1_loss
+-
+-        # compute cls loss if neccessary
+-        if 'pred_scores' in pred_dict:
+-            score_loss = self.objective['score'](pred_dict['pred_scores'].view(-1), labels)
+-            loss = score_loss * self.loss_weight['score']
++            raise ValueError("Network outputs contain NaN.")
++
++        # Positive mask: regression targets only make sense for samples
++        # the sampler labeled as positive (score label > 0.5). When the
++        # score head is disabled entirely, every sample is a regression
++        # sample (upstream behavior).
++        if labels is None:
++            positive_mask = torch.ones(pred_boxes.shape[0], dtype=torch.bool, device=pred_boxes.device)
++        else:
++            labels = labels.to(pred_boxes.device).float()
++            positive_mask = labels > 0.5
++
++        positive_count = int(positive_mask.sum().item())
++
++        if positive_count > 0:
++            positive_pred_boxes = pred_boxes[positive_mask]
++            positive_gt_bbox = gt_bbox[positive_mask]
++            num_queries = positive_pred_boxes.size(1)
++
++            pred_boxes_vec = box_cxcywh_to_xyxy(positive_pred_boxes).view(-1, 4)
++            gt_boxes_vec = (
++                box_xywh_to_xyxy(positive_gt_bbox)[:, None, :]
++                .repeat((1, num_queries, 1))
++                .view(-1, 4)
++                .clamp(min=0.0, max=1.0)
++            )
+ 
+-        if return_status:
+-            # status for log
++            ciou_loss, iou = self.objective['ciou'](pred_boxes_vec, gt_boxes_vec)
++            l1_loss = self.objective['l1'](pred_boxes_vec, gt_boxes_vec)
+             mean_iou = iou.detach().mean()
+-            if 'pred_scores' in pred_dict:
+-                status = {"Loss/total": loss.item(),
+-                          "Loss/scores": score_loss.item(),
+-                          "IoU": mean_iou.item()}
+-            else:
+-                status = {"Loss/total": loss.item(),
+-                          "Loss/ciou": ciou_loss.item(),
+-                          "Loss/l1": l1_loss.item(),
+-                          "IoU": mean_iou.item()}
+-            return loss, status
+         else:
+-            return loss
++            # No positive sample in this batch — keep zero-valued losses
++            # connected to the graph/device rather than skipping the
++            # backward pass or raising.
++            zero = pred_boxes.sum() * 0.0
++            ciou_loss = zero
++            l1_loss = zero
++            mean_iou = torch.zeros((), device=pred_boxes.device)
++
++        box_loss = self.loss_weight['ciou'] * ciou_loss + self.loss_weight['l1'] * l1_loss
++
++        score_loss = pred_boxes.sum() * 0.0
++        if 'pred_scores' in pred_dict:
++            if labels is None:
++                raise RuntimeError("pred_scores exists but score labels are None.")
++            pred_scores = pred_dict['pred_scores'].view(-1)
++            if pred_scores.numel() != labels.numel():
++                raise RuntimeError(
++                    "Score prediction / label size mismatch: "
++                    f"{pred_scores.numel()} vs {labels.numel()}"
++                )
++            score_loss = self.objective['score'](pred_scores, labels)
++
++        total_loss = box_loss
++        if 'pred_scores' in pred_dict:
++            total_loss = total_loss + self.loss_weight['score'] * score_loss
++
++        if not return_status:
++            return total_loss
++
++        status = {
++            "Loss/total": float(total_loss.detach().item()),
++            "Loss/ciou": float(ciou_loss.detach().item()),
++            "Loss/l1": float(l1_loss.detach().item()),
++            "Loss/scores": float(score_loss.detach().item()),
++            "IoU": float(mean_iou.detach().item()),
++            "Positive/sample_count": float(positive_count),
++            "Batch/sample_count": float(pred_boxes.shape[0]),
++        }
++        if labels is not None:
++            status["Score/positive_ratio"] = float(labels.detach().mean().item())
++
++        return total_loss, status

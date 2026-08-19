@@ -1,0 +1,8 @@
+# Force LF line endings regardless of the cloning platform's git config.
+# patches/*.patch in particular MUST stay byte-identical LF — they were
+# generated and git-apply-verified against LF, and CRLF corruption would
+# break `git apply` inside the Linux container even if the patch looks
+# fine in a text editor.
+* text=auto eol=lf
+
+*.patch -diff

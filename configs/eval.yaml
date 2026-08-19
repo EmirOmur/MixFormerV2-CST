@@ -1,0 +1,60 @@
+# ==============================================================
+# eval.yaml
+#
+# Shared configuration for validation (val-sweep + full validation)
+# and final test evaluation. Consumed by src/evaluation/*,
+# src/visualization/*, scripts/validate.py, scripts/test.py,
+# scripts/generate_artifacts.py.
+# ==============================================================
+
+metrics:
+  # Success plot / AUC integrated with np.trapezoid over this IoU grid.
+  success_iou_thresholds: {start: 0.0, stop: 1.0, num: 101}
+  success_at_iou: [0.50, 0.75]
+
+  precision_px_threshold: 20
+  normalized_precision_threshold: 0.20
+
+  # Metrics computed per-frame, aggregated per-sequence and overall:
+  #   mean_iou, median_iou, success_auc, success_at_0.50, success_at_0.75,
+  #   precision_20px, normalized_precision_0.20,
+  #   mean_center_error, median_center_error, mean_normalized_center_error,
+  #   residual_cx, residual_cy, residual_w, residual_h,
+  #   inference_latency_ms, fps
+  report: [mean_iou, median_iou, success_auc, success_at_0.50, success_at_0.75,
+           precision_20px, normalized_precision_0.20,
+           mean_center_error, median_center_error, mean_normalized_center_error,
+           residual_cx, residual_cy, residual_w, residual_h,
+           inference_latency_ms, fps]
+
+  csv:
+    frame_level: true
+    sequence_level: true
+
+visualization:
+  # One PNG per (sequence, selection) — GT vs prediction overlay.
+  selections: [first_eval, mid_eval, worst_iou, best_iou]
+  colors:
+    gt: [0, 255, 0]        # green, BGR
+    prediction: [0, 0, 255] # red, BGR
+  overlay_fields: [sequence, frame_number, iou, tracker_score]
+  font_scale: 0.55
+  line_thickness: 2
+
+video:
+  enabled: true
+  fps: 20
+  codec: mp4v          # OpenCV FOURCC; falls back to ffmpeg re-encode (see below)
+  ffmpeg_reencode: true # re-encode with ffmpeg (libx264, yuv420p) for broad playback compatibility
+  overlay_fields: [frame_number, iou, tracker_score]
+  colors:
+    gt: [0, 255, 0]
+    prediction: [0, 0, 255]
+  # A single video failing to encode must not discard the numeric
+  # evaluation results already computed for that sequence.
+  isolate_failures: true
+
+split_usage:
+  policy_selection_split: val
+  final_report_split: test
+  test_touches_policy_selection: false

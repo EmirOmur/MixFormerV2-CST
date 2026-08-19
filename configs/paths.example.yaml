@@ -1,0 +1,34 @@
+# ==============================================================
+# paths.example.yaml
+#
+# Documents the path schema every script in this repo resolves
+# through src/utils/paths.py. In the Docker/Makefile workflow these
+# are populated entirely from environment variables (see .env.example)
+# and this file is not read at runtime — it exists so the schema is
+# versioned and so the pipeline is still runnable OUTSIDE Docker
+# (e.g. directly on a workstation Python env) by copying this file to
+# configs/paths.yaml and editing it.
+#
+# Precedence (highest wins): environment variable > configs/paths.yaml > these defaults.
+# ==============================================================
+
+# Root of the CST Anti-UAV dataset. Must contain train/ val/ test/,
+# each holding <sequence>/IR_label.json + frame images.
+# Env override: CST_DATA_ROOT
+cst_data_root: /data/CST_AntiUAV
+
+# Directory holding the official MixFormerV2 pretrained checkpoint(s),
+# e.g. <pretrained_root>/mixformerv2_small.pth.tar
+# Env override: PRETRAINED_ROOT
+pretrained_root: /models
+pretrained_checkpoint_name: mixformerv2_small.pth.tar
+
+# Root for all pipeline outputs (checkpoints/logs/csv/plots/videos/state).
+# Env override: OUTPUT_ROOT
+output_root: /outputs
+
+# Vendored upstream MixFormerV2 source tree (baked into the Docker
+# image at build time — see Dockerfile). Not meaningful outside Docker
+# unless you clone https://github.com/MCG-NJU/MixFormerV2 yourself.
+# Env override: MIXFORMERV2_ROOT
+mixformerv2_root: /workspace/third_party/MixFormerV2

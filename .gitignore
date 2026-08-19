@@ -1,0 +1,76 @@
+# ==============================================================
+# Secrets / environment
+# ==============================================================
+.env
+*.env.local
+
+# ==============================================================
+# Python
+# ==============================================================
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+build/
+dist/
+*.so
+
+# ==============================================================
+# Dataset / large binaries — never commit
+# ==============================================================
+data/
+datasets/
+*.zip
+*.z0[0-9]
+*.z[1-9][0-9]
+*.7z
+*.tar
+*.tar.gz
+
+# ==============================================================
+# Pretrained / trained model weights — never commit
+# ==============================================================
+models/
+pretrained/
+*.pth
+*.pth.tar
+*.pt
+*.ckpt
+*.onnx
+
+# ==============================================================
+# Outputs — generated at runtime, never commit
+# ==============================================================
+outputs/**
+!outputs/.gitkeep
+!outputs/checkpoints/.gitkeep
+!outputs/logs/.gitkeep
+!outputs/training/.gitkeep
+!outputs/validation/.gitkeep
+!outputs/test/.gitkeep
+!outputs/artifacts/.gitkeep
+!outputs/state/.gitkeep
+
+# ==============================================================
+# MixFormerV2 upstream checkout (cloned at build/prepare time)
+# ==============================================================
+third_party/MixFormerV2/
+
+# ==============================================================
+# Editors / OS
+# ==============================================================
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.swp
+
+# ==============================================================
+# Logs / scratch
+# ==============================================================
+*.log
+.ipynb_checkpoints/

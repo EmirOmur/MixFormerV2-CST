@@ -1,0 +1,170 @@
+diff --git a/lib/train/dataset/__init__.py b/lib/train/dataset/__init__.py
+index 87ca906..6d44202 100644
+--- a/lib/train/dataset/__init__.py
++++ b/lib/train/dataset/__init__.py
+@@ -9,3 +9,4 @@ from .lasot_lmdb import Lasot_lmdb
+ from .imagenetvid_lmdb import ImagenetVID_lmdb
+ from .coco_seq_lmdb import MSCOCOSeq_lmdb
+ from .tracking_net_lmdb import TrackingNet_lmdb
++from .cst_anti_uav import CSTAntiUAV
+diff --git a/lib/train/dataset/cst_anti_uav.py b/lib/train/dataset/cst_anti_uav.py
+new file mode 100644
+index 0000000..af75858
+--- /dev/null
++++ b/lib/train/dataset/cst_anti_uav.py
+@@ -0,0 +1,155 @@
++import json
++from pathlib import Path
++from collections import OrderedDict
++
++import numpy as np
++import torch
++
++from .base_video_dataset import BaseVideoDataset
++from lib.train.data import opencv_loader
++
++
++class CSTAntiUAV(BaseVideoDataset):
++    """
++    CST Anti-UAV dataset adapter.
++
++    Expected layout under `root`:
++        <root>/<split>/<sequence>/IR_label.json
++        <root>/<split>/<sequence>/*.jpg|*.jpeg|*.png
++
++    IR_label.json contains:
++        "gt"    - list of [x, y, w, h] boxes, one per frame
++        "exist" - optional list of 0/1 visibility flags, one per frame.
++                  When absent, visibility is derived from positive box
++                  width/height (w > 0 and h > 0).
++    """
++
++    def __init__(self, root, split="train", image_loader=opencv_loader, data_fraction=None):
++        self.dataset_root = Path(root)
++        self.split = split
++
++        split_root = self._resolve_split_root(self.dataset_root, split)
++        super().__init__(f"CST_{split}", str(split_root), image_loader)
++
++        self.sequence_list = sorted(
++            [
++                p.name for p in split_root.iterdir()
++                if p.is_dir() and (p / "IR_label.json").exists()
++            ]
++        )
++
++        if data_fraction is not None:
++            n = max(1, int(len(self.sequence_list) * float(data_fraction)))
++            self.sequence_list = self.sequence_list[:n]
++
++        if len(self.sequence_list) == 0:
++            raise RuntimeError(f"No CST sequences found: {split_root}")
++
++    @staticmethod
++    def _resolve_split_root(root, split):
++        direct = root / split
++        if direct.exists() and list(direct.glob("*/IR_label.json")):
++            return direct
++
++        candidates = []
++        for p in root.rglob("IR_label.json"):
++            if split.lower() in [x.lower() for x in p.parts]:
++                candidates.append(p.parent.parent)
++
++        if not candidates:
++            raise FileNotFoundError(f"CST split not found: {split}")
++
++        counts = {}
++        for c in candidates:
++            counts[str(c)] = counts.get(str(c), 0) + 1
++
++        return Path(max(counts, key=counts.get))
++
++    def get_name(self):
++        return f"cst_anti_uav_{self.split}"
++
++    def has_class_info(self):
++        return False
++
++    def has_occlusion_info(self):
++        return True
++
++    def get_num_sequences(self):
++        return len(self.sequence_list)
++
++    def _get_sequence_path(self, seq_id):
++        return Path(self.root) / self.sequence_list[seq_id]
++
++    def _load_label(self, seq_path):
++        with open(seq_path / "IR_label.json", "r") as f:
++            d = json.load(f)
++
++        gt = np.asarray(d["gt"], dtype=np.float32)
++
++        if "exist" in d:
++            exist = np.asarray(d["exist"]).reshape(-1).astype(np.uint8)
++        else:
++            exist = ((gt[:, 2] > 0) & (gt[:, 3] > 0)).astype(np.uint8)
++
++        return gt, exist
++
++    def _get_frame_paths(self, seq_path):
++        return sorted(
++            list(seq_path.glob("*.jpg")) +
++            list(seq_path.glob("*.jpeg")) +
++            list(seq_path.glob("*.png"))
++        )
++
++    def get_sequence_info(self, seq_id):
++        seq_path = self._get_sequence_path(seq_id)
++
++        gt, exist = self._load_label(seq_path)
++        frame_paths = self._get_frame_paths(seq_path)
++
++        n = min(len(gt), len(exist), len(frame_paths))
++
++        bbox = torch.tensor(gt[:n], dtype=torch.float32)
++        exist_t = torch.tensor(exist[:n], dtype=torch.uint8)
++
++        valid = (bbox[:, 2] > 0) & (bbox[:, 3] > 0)
++        visible = exist_t.bool() & valid
++        visible_ratio = visible.float()
++
++        return {
++            "bbox": bbox,
++            "valid": valid,
++            "visible": visible,
++            "visible_ratio": visible_ratio,
++        }
++
++    def _get_frame(self, seq_path, frame_id):
++        paths = self._get_frame_paths(seq_path)
++        return self.image_loader(str(paths[frame_id]))
++
++    def get_frames(self, seq_id, frame_ids, anno=None):
++        seq_path = self._get_sequence_path(seq_id)
++
++        frame_list = [
++            self._get_frame(seq_path, f_id)
++            for f_id in frame_ids
++        ]
++
++        if anno is None:
++            anno = self.get_sequence_info(seq_id)
++
++        anno_frames = {}
++        for key, value in anno.items():
++            anno_frames[key] = [
++                value[f_id, ...].clone()
++                for f_id in frame_ids
++            ]
++
++        meta = OrderedDict({
++            "object_class_name": "UAV",
++            "motion_class": None,
++            "major_class": "UAV",
++            "root_class": "UAV",
++            "motion_adverb": None,
++        })
++
++        return frame_list, anno_frames, meta

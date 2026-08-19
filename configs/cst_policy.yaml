@@ -1,0 +1,65 @@
+# ==============================================================
+# cst_policy.yaml
+#
+# CST Anti-UAV-specific tracking policy sweep.
+#
+# Selection is performed ONLY on the validation split (scripts/val_sweep.py).
+# The test split is never used for policy selection (scripts/test.py runs
+# the selected policy exactly once, for final reporting only).
+#
+# Selection order (first metric wins, next breaks ties):
+#   1. success_auc   (primary)
+#   2. precision_20  (tie-break 1)
+#   3. mean_iou      (tie-break 2)
+#
+# online_size=1 is deliberately NOT a candidate: it crashes the online
+# template-update path in upstream MixFormerV2 with
+#   "TypeError: expected Tensor as element 0 in argument 0, but got NoneType"
+# (no online memory has accumulated yet when online_size==1 forces an
+# update on the very first interval). See the `known_broken` entry
+# below and README.md section 8 for detail.
+# ==============================================================
+
+selection:
+  metric_order: [success_auc, precision_20, mean_iou]
+  known_broken:
+    - params: {online_size: 1}
+      reason: >
+        Online template memory is empty on the first update_interval
+        boundary; forward_test receives None where a Tensor is expected.
+        Never add online_size=1 as a sweep candidate.
+
+candidates:
+  - name: sf4.6_ui200_os3
+    search_factor: 4.6
+    update_interval: 200
+    online_size: 3
+
+  - name: sf4.6_ui100_os3
+    search_factor: 4.6
+    update_interval: 100
+    online_size: 3
+
+  - name: sf4.6_ui50_os3
+    search_factor: 4.6
+    update_interval: 50
+    online_size: 3
+
+  - name: sf4.0_ui100_os3
+    search_factor: 4.0
+    update_interval: 100
+    online_size: 3
+
+  - name: sf5.0_ui100_os3
+    search_factor: 5.0
+    update_interval: 100
+    online_size: 3
+
+# Sweep robustness: one candidate's failure (exception, NaN, crash) must
+# not abort the whole sweep. Each candidate runs in isolation; failures
+# are caught, logged with their error string, and recorded with
+# status=failed in the sweep CSV so the sweep still completes and a
+# winner can be chosen from the surviving candidates.
+robustness:
+  isolate_candidate_failures: true
+  min_successful_candidates: 1

@@ -1,0 +1,157 @@
+# ==============================================================
+# train.yaml — CST Anti-UAV heavy fine-tune of MixFormerV2-S
+#
+# This is the human-editable, top-level training config. It is
+# NOT the MixFormerV2 internal experiment YAML — src/training/
+# config_gen.py reads this file and generates
+# third_party/MixFormerV2/experiments/mixformer2_vit_online/cst_finetune.yaml
+# (an official-schema copy of 224_depth4_mlp1_score.yaml with these
+# values substituted in), the same way the original notebook did.
+#
+# PROVENANCE OF EVERY VALUE BELOW IS DOCUMENTED INLINE. Two sources:
+#   [NEW]      — explicitly requested by the user for this heavier run
+#   [NOTEBOOK] — preserved unchanged from the original Colab notebook
+#   [OFFICIAL] — inherited unchanged from upstream MixFormerV2 defaults
+#                (lib/config/mixformer2_vit_online/config.py /
+#                 experiments/mixformer2_vit_online/224_depth4_mlp1_score.yaml)
+# ==============================================================
+
+training:
+  # [NEW] 4x heavier than the notebook's original 20 epoch / 3000
+  # samples/epoch run. 40 epochs also happens to be the official
+  # upstream MixFormerV2 default training length (TRAIN.EPOCH=500 in
+  # the base config.py, but 40 in the shipped 224_depth4_mlp1_score.yaml
+  # experiment file) — see `scheduler` below for why that matters.
+  epochs: 40
+  train_samples_per_epoch: 12000
+  val_samples_per_epoch: 3000
+  batch_size: 16
+  learning_rate: 0.00005          # 5e-5, non-backbone params
+  weight_decay: 0.00001           # 1e-5
+  freeze_backbone: true
+
+  # [NOTEBOOK] backbone gets learning_rate * backbone_multiplier.
+  # Upstream official default is 0.1; the notebook deliberately raised
+  # it to 0.5. Backbone is frozen (freeze_backbone: true) so this
+  # multiplier only matters if you ever flip freeze_backbone to false.
+  backbone_multiplier: 0.5
+
+  # [NOTEBOOK] optimizer trains the WHOLE unfrozen graph (box_head +
+  # score_head); TrackingSampler separately generates classification
+  # labels for the score head. These are two independent mechanisms —
+  # do not conflate them. See src/training/patches and
+  # patches/score_label_generation.patch.
+  train_score_optimizer_flag: false   # cfg.TRAIN.TRAIN_SCORE — must stay False
+  generate_score_labels: true         # env CST_GENERATE_SCORE_LABELS=1
+  score_positive_probability: 0.5     # TrackingSampler pos_prob
+
+  optimizer: ADAMW
+
+  # [OFFICIAL] GRAD_CLIP_NORM=0.1 is the upstream default and is
+  # ALREADY applied by lib/train/trainers/ltr_trainer.py
+  # (torch.nn.utils.clip_grad_norm_ gated on settings.grad_clip_norm > 0)
+  # for every training run regardless of what the notebook explicitly
+  # set — the notebook never touched this value, so it was in effect
+  # the whole time. Preserved unchanged, now spelled out explicitly.
+  grad_clip_norm: 0.1
+
+  # [NEW] Rescaled for the new 40-epoch run. The upstream scheduler is
+  # torch.optim.lr_scheduler.StepLR(optimizer, step_size=LR_DROP_EPOCH)
+  # (lib/train/base_functions.py get_optimizer_scheduler, SCHEDULER.TYPE
+  # == "step"), gamma=0.1. The notebook's original 20-epoch run used
+  # LR_DROP_EPOCH=10 (a single meaningful decay at 50% of training).
+  # Reusing 10 unchanged against a 40-epoch run would decay 4 times
+  # (epochs 10/20/30/40), collapsing LR to ~1e-4x by the last third of
+  # training — not what "40 epochs" is meant to buy you. Scaling by the
+  # same 40-epoch/20-epoch=2x factor gives LR_DROP_EPOCH=20, which
+  # happens to be EXACTLY the official upstream default for a 40-epoch
+  # schedule (see experiments/mixformer2_vit_online/224_depth4_mlp1_score.yaml:
+  # EPOCH=40, LR_DROP_EPOCH=20). No further tuning needed — one decay at
+  # the halfway point (epoch 20), StepLR's second boundary at epoch 40
+  # coincides with training end and has negligible effect.
+  scheduler:
+    type: step          # cfg.TRAIN.SCHEDULER.TYPE (StepLR)
+    lr_drop_epoch: 20   # cfg.TRAIN.LR_DROP_EPOCH (StepLR step_size)
+    gamma: 0.1           # StepLR default; matches official SCHEDULER.DECAY_RATE
+
+  # [NOTEBOOK] tracking crop settings, unchanged.
+  search_factor: 4.6
+  search_size: 224
+  template_factor: 2.0
+  template_size: 112
+  num_templates: 2
+  max_sample_interval: 100
+  center_jitter_search: 4.5
+  scale_jitter_search: 0.5
+
+  print_interval: 10
+  random_seed: 42
+
+  # [NEW] Validation-cadence rationale: 3000 val samples/epoch at
+  # batch 16 is ~188 iterations. The notebook validated every epoch
+  # (VAL_EPOCH_INTERVAL=1); at this heavier sample count that adds
+  # ~25% extra compute on top of every training epoch across all 40
+  # epochs. We validate every 2 epochs instead (~12% overhead) — still
+  # frequent enough to pick a good checkpoint (see select-checkpoint),
+  # and this ONLY affects the cheap in-training validation loop used
+  # for checkpoint selection. It does NOT affect and does NOT reduce
+  # the CST tracking policy sweep, full validation, or final test,
+  # which always run on the complete split with no sample cap.
+  val_epoch_interval: 2
+
+# ==============================================================
+# Checkpointing / crash recovery / disk management
+# ==============================================================
+checkpoint:
+  # [NEW] Upstream default only saves every 5 epochs (plus always for
+  # the last 10 epochs) — see lib/train/trainers/base_trainer.py. For a
+  # much longer, much more expensive run we want tighter crash recovery,
+  # so this repo patches that behavior to save every epoch
+  # (patches/checkpoint_every_epoch.patch, gated by env
+  # CST_SAVE_EVERY_EPOCH=1, set by scripts/train.py).
+  save_every_epochs: 1
+
+  # Retention policy applied by src/training/checkpoint_manager.py
+  # after every epoch's checkpoint appears on disk (upstream itself
+  # does NOT prune old checkpoints — left unbounded, which would
+  # otherwise fill the disk over a 40-checkpoint run).
+  keep_last: 3        # most recent N epoch checkpoints
+  keep_best: true     # + the single best-validation-IoU checkpoint
+  # The final selected checkpoint (scripts/select_checkpoint.py output)
+  # is always additionally preserved regardless of the above policy.
+
+resume:
+  # `make train` always resumes automatically if a checkpoint exists
+  # (upstream trainer.train(..., load_latest=True) behavior — this is
+  # native, not something this repo adds). RESUME=1 / FORCE=1 (see
+  # Makefile) only change the *safety* behavior around that default:
+  #   RESUME=1 -> error out instead of silently starting fresh if no
+  #               checkpoint is found (use when you explicitly expect
+  #               to continue a run).
+  #   FORCE=1  -> wipe the checkpoint dir first and start over.
+  auto_resume: true
+
+# ==============================================================
+# DataLoader — Linux GPU workstation defaults, all overridable via
+# NUM_WORKERS / BATCH_SIZE / GRADIENT_ACCUMULATION_STEPS env vars
+# (see .env.example, Makefile FLAGS).
+# ==============================================================
+dataloader:
+  workers: 8
+  pin_memory: true
+  persistent_workers: true
+  prefetch_factor: 2
+
+# [NEW] Off by default — see README "Mixed precision (AMP)". Toggled
+# at our orchestration layer (src/training/trainer_launch.py), NOT via
+# the vendored MixFormerV2 cfg object: cfg.TRAIN.AMP is not a key any
+# upstream config schema recognizes (lib/config/.../config.py's
+# `_update_config` raises on unknown keys), so AMP is controlled
+# entirely on our side and passed straight to LTRTrainer(use_amp=...).
+amp:
+  enabled: false
+
+# [NEW] Off by default (no-op at 1, matches upstream exactly). When >1,
+# this repo's trainer wrapper accumulates gradients over N batches
+# before each optimizer.step() — see patches/gradient_accumulation.patch.
+gradient_accumulation_steps: 1

@@ -1,0 +1,44 @@
+# ==============================================================
+# Python dependencies for mixformerv2-cst
+#
+# torch / torchvision are NOT listed here — they are installed
+# explicitly in the Dockerfile against a pinned CUDA wheel index
+# so the build is deterministic and matches the base CUDA image.
+# ==============================================================
+
+# --- experiment tracking -------------------------------------
+mlflow>=2.14,<3
+
+# --- MixFormerV2 / tracking stack (as used by the notebook) ---
+yacs
+easydict
+einops
+thop
+lmdb
+colorama
+jpeg4py
+Cython
+pycocotools
+timm==0.9.16
+
+# --- data / cv --------------------------------------------------
+opencv-python-headless
+pandas
+numpy<2
+matplotlib
+scipy
+scikit-learn
+tqdm
+pyyaml
+psutil
+nvidia-ml-py3
+
+# --- dataset download convenience (optional use, e.g. fetching
+#     the official pretrained checkpoint if not already mounted) --
+gdown
+
+# --- repo provenance (git commit/branch/dirty logged to MLflow) -
+gitpython
+
+# --- tests --------------------------------------------------------
+pytest
